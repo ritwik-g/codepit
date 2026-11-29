@@ -189,6 +189,15 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({
     }
   };
 
+  const handleReloadPlugins = async () => {
+    try {
+      await api.reloadSessionPlugins(session.id);
+      onRefresh();
+    } catch (err: any) {
+      alert(`Could not reload plugins: ${err.message}`);
+    }
+  };
+
   const handleStartAgent = async () => {
     try {
       await api.startSessionAgent(session.id);
@@ -332,6 +341,10 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({
         if (!onOpenMcp) return false;
         setPromptText('');
         onOpenMcp();
+        return true;
+      case '/reload-plugins':
+        setPromptText('');
+        await handleReloadPlugins();
         return true;
       case '/stats':
         if (!onOpenSubscriptionsModal) return false;

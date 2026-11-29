@@ -300,6 +300,14 @@ export const TERMINAL_UNIVERSAL_COMMANDS: SlashCommandItem[] = [
     actionType: 'immediate',
   },
   {
+    command: '/reload-plugins',
+    label: 'Reload plugins and skills',
+    description: 'Restart the agent in the same session so it sees plugins and skills installed since it started',
+    category: 'terminal',
+    icon: 'refresh',
+    actionType: 'immediate',
+  },
+  {
     command: '/stats',
     label: 'Vendor limits and usage',
     description: 'View 5-hour & weekly token utilization, rate limit resets, and subscription status',

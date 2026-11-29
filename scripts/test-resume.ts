@@ -420,6 +420,33 @@ async function main(): Promise<void> {
   await ask(ms.id, 'back again');
   const msSent = lastSent(msAgent);
   check('caught up on what it missed, not handed everything again', msSent.startsWith('[Catch-up Since You Last Took Part') && msSent.split('\n').find((l) => l.startsWith('- ')) === '- User: "question while plum is away"', msSent);
+
+  console.log('20. Reloading plugins restarts a running agent in the same session');
+  const rp = await sessionManager.createSession({ agentId: 'resumetest', cwd, model: 'big' });
+  await sessionManager.stopSessionAgent(rp.id);
+  await sessionManager.reloadSessionPlugins(rp.id);
+  check('an agent that is not running is left for its next start', notes(rp.id).at(-1)!.includes('not running') && !sessionManager.isAgentRunning(rp.id), notes(rp.id).at(-1));
+  const rpBefore = await ask(rp.id, 'remember kiwi');
+  const rpAgent = sessionManager.getSession(rp.id)!.agentSessionId;
+  await sessionManager.reloadSessionPlugins(rp.id);
+  check('the reload note says it continues', notes(rp.id).at(-1)!.startsWith('🔌 Reloaded plugins'), notes(rp.id).at(-1));
+  const rpAfter = await ask(rp.id, 'what was the word?');
+  check('a new process after the reload', field(rpAfter, 'pid') !== field(rpBefore, 'pid'), rpAfter);
+  check('continuing the same conversation after the reload', field(rpAfter, 'resumed') === 'true' && field(rpAfter, 'seen') === '2' && field(rpAfter, 'history') === 'false', rpAfter);
+  check('same agent session id after the reload', sessionManager.getSession(rp.id)!.agentSessionId === rpAgent);
+
+  console.log('21. A start a message makes tells the client the agent runs; Start on a running agent says nothing restarted');
+  await sessionManager.stopSessionAgent(rp.id);
+  const patches: any[] = [];
+  const onStream = (p: any) => { if (p.sessionId === rp.id && p.session && 'isAgentRunning' in p.session) patches.push(p.session.isAgentRunning); };
+  sessionManager.on('sessionStream', onStream);
+  const byMessage = await ask(rp.id, 'back after a stop');
+  sessionManager.off('sessionStream', onStream);
+  check('the client hears the agent is running again', patches.at(-1) === true, patches);
+  await sessionManager.startSessionAgent(rp.id);
+  check('Start on a running agent says it was already running', notes(rp.id).at(-1)!.includes('already running'), notes(rp.id).at(-1));
+  const sameProcess = await ask(rp.id, 'still you?');
+  check('and the process is the same one', field(sameProcess, 'pid') === field(byMessage, 'pid'), { byMessage, sameProcess });
 }
 
 try {

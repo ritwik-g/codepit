@@ -303,6 +303,9 @@ export const api = {
   /** Claude in Chrome on or off; a running Claude restarts in the same session. */
   setSessionChrome: (id: string, enabled: boolean) =>
     request<{ session: AcpSession }>(`/api/sessions/${id}/chrome`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  /** Pick up newly installed plugins and skills: a running agent restarts in the same session. */
+  reloadSessionPlugins: (id: string) =>
+    request<{ session: AcpSession }>(`/api/sessions/${id}/reload-plugins`, { method: 'POST' }),
   setSessionFastMode: (id: string, enabled: boolean) =>
     request<{ session: AcpSession }>(`/api/sessions/${id}/fast-mode`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
   /** Starred models, "<agentId>:<model>", shared by every device. */

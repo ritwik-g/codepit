@@ -706,6 +706,15 @@ apiRouter.put('/sessions/:id/chrome', async (req: Request, res: Response) => {
   }
 });
 
+// Pick up newly installed plugins and skills; restarts a running agent in the same session
+apiRouter.post('/sessions/:id/reload-plugins', async (req: Request, res: Response) => {
+  try {
+    res.json({ session: await sessionManager.reloadSessionPlugins(sid(req)) });
+  } catch (err: any) {
+    res.status(err instanceof TurnInFlightError ? 409 : err instanceof InvalidOptionError ? 400 : 500).json({ error: err.message });
+  }
+});
+
 // Fast mode on or off
 apiRouter.put('/sessions/:id/fast-mode', async (req: Request, res: Response) => {
   const { enabled } = req.body ?? {};

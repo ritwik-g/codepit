@@ -950,12 +950,15 @@ export class SessionManager extends EventEmitter {
         current.agentLive = { since: Date.now(), pid: process.pid, started: PROCESS_STARTED, boot: bootTime() };
         // Any start (a message, Start, compact, restore) is the user taking the session back
         delete current.restore;
+        // Every start says so, not only Start: one a message made would otherwise leave an open
+        // session showing the agent stopped (and offering Resume) while it runs
+        current.isAgentRunning = true;
         store.save(current, { touch: false, now: true });
         this.emit('sessionStream', {
           sessionId: current.id,
           type: 'agentSession',
           // Always an array so the client's shallow merge clears an emptied list
-          session: { agentSessionId: current.agentSessionId, agentResume: current.agentResume, parkedAgentResumes: current.parkedAgentResumes ?? [], agentSessions: current.agentSessions, turns: current.turns, restore: undefined },
+          session: { agentSessionId: current.agentSessionId, agentResume: current.agentResume, parkedAgentResumes: current.parkedAgentResumes ?? [], agentSessions: current.agentSessions, turns: current.turns, restore: undefined, isAgentRunning: true },
         });
       }
       return host;
@@ -2326,6 +2329,9 @@ export class SessionManager extends EventEmitter {
     const session = store.get(sessionId);
     if (!session) throw new Error(`Session ${sessionId} not found`);
 
+    // Already running (or starting): ensureHost hands back that process, so nothing restarts and
+    // nothing new (plugins, skills, settings) is loaded. Say so rather than claim a start.
+    const alreadyRunning = this.activeHosts.has(sessionId) || this.startingHosts.has(sessionId);
     await this.ensureHost(session, { reason: opts.reason ?? 'Started by you' });
     session.isAgentRunning = true;
     session.agentStopped = false;
@@ -2337,7 +2343,9 @@ export class SessionManager extends EventEmitter {
     session.turns.push({
       id: `sys-${Date.now()}`,
       role: 'system',
-      content: opts.note ?? '▶️ Agent process started. Ready for prompts.',
+      content: alreadyRunning
+        ? `▶️ The agent was already running${session.agentLive?.since ? ` (started ${new Date(session.agentLive.since).toLocaleTimeString()})` : ''}, so nothing was restarted. To pick up plugins or skills installed since then, use /reload-plugins.`
+        : opts.note ?? '▶️ Agent process started. Ready for prompts.',
       timestamp: Date.now(),
     });
 
@@ -2867,6 +2875,61 @@ export class SessionManager extends EventEmitter {
 
     store.save(session);
     const label = enabled ? 'Restarted with Claude in Chrome' : 'Restarted without Claude in Chrome';
+    const failure = await this.restartInPlace(session, label);
+    const s = store.get(sessionId) ?? session;
+    s.turns.push({
+      id: `sys-${Date.now()}`,
+      role: 'system',
+      content: failure
+        ? `⚠️ Claude in Chrome ${enabled ? 'on' : 'off'}, but Claude did not start again: ${failure}. Your next message tries again.`
+        : enabled
+          ? '🌐 Claude in Chrome on: restarted Claude, continuing the same session.'
+          : '🌐 Claude in Chrome off: restarted Claude, continuing the same session.',
+      timestamp: Date.now(),
+    });
+    return this.saveSettingChange(s, 'sessionChromeUpdated', { chrome: enabled, turns: s.turns, state: s.state, isAgentRunning: s.isAgentRunning });
+  }
+
+  /**
+   * Pick up plugins and skills installed since the agent started. Claude Code loads them once at
+   * launch and the ACP adapter offers no live reload, so a running agent is restarted and continues
+   * the same session, the way switching Claude in Chrome does. An agent that is not running
+   * loads them on its next start anyway, so there is nothing to restart.
+   */
+  async reloadSessionPlugins(sessionId: string): Promise<AcpSession> {
+    const session = store.get(sessionId);
+    if (!session) throw new Error(`Session ${sessionId} not found`);
+    if (this.isTurnInFlight(sessionId) || this.startingHosts.has(sessionId) || this.compactionRuns.has(sessionId)) {
+      throw new TurnInFlightError('Wait for the current turn to finish before reloading plugins');
+    }
+    const running = this.activeHosts.has(sessionId);
+    if (running && runningBackgroundWork(session) > 0) {
+      throw new TurnInFlightError('Reloading plugins restarts the agent, which would stop its background work: let it finish or stop it first');
+    }
+    const agentLabel = session.agentName || session.agentId;
+    let content: string;
+    if (!running) {
+      content = `🔌 ${agentLabel} is not running: it loads the installed plugins and skills when your next message starts it.`;
+    } else if (!resumableSessionId(session)) {
+      throw new InvalidOptionError(`${agentLabel} has no session to continue yet, so a restart would lose the conversation: send a message first, or stop the agent and start it again`);
+    } else {
+      const failure = await this.restartInPlace(session, 'Restarted to reload plugins');
+      content = failure
+        ? `⚠️ ${agentLabel} did not start again after the plugin reload: ${failure}. Your next message tries again.`
+        : `🔌 Reloaded plugins and skills: restarted ${agentLabel}, continuing the same session.`;
+    }
+    const s = store.get(sessionId) ?? session;
+    s.turns.push({ id: `sys-${Date.now()}`, role: 'system', content, timestamp: Date.now() });
+    return this.saveSettingChange(s, 'sessionPluginsReloaded', { turns: s.turns, state: s.state, isAgentRunning: s.isAgentRunning });
+  }
+
+  /**
+   * Restart a running agent so it continues the same agent session (the caller has checked that
+   * one can be resumed and that no turn or background work would be cut off). Returns why the new
+   * agent did not start, if it did not.
+   */
+  private async restartInPlace(session: AcpSession, label: string): Promise<string | undefined> {
+    const sessionId = session.id;
     this.dropHost(sessionId, label);
     ptyManager.release(`session-term-${sessionId}`);
     let failure: string | undefined;
@@ -2882,17 +2945,7 @@ export class SessionManager extends EventEmitter {
       s.isAgentRunning = false;
       s.activeTerminalId = undefined;
     }
-    s.turns.push({
-      id: `sys-${Date.now()}`,
-      role: 'system',
-      content: failure
-        ? `⚠️ Claude in Chrome ${enabled ? 'on' : 'off'}, but Claude did not start again: ${failure}. Your next message tries again.`
-        : enabled
-          ? '🌐 Claude in Chrome on: restarted Claude, continuing the same session.'
-          : '🌐 Claude in Chrome off: restarted Claude, continuing the same session.',
-      timestamp: Date.now(),
-    });
-    return this.saveSettingChange(s, 'sessionChromeUpdated', { chrome: enabled, turns: s.turns, state: s.state, isAgentRunning: s.isAgentRunning });
+    return failure;
   }
 
   private saveSettingChange(session: AcpSession, type: string, patch: Partial<AcpSession>): AcpSession {
