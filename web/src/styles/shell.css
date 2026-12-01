@@ -596,6 +596,30 @@
   font-size: var(--text-sm);
 }
 
+.sb-row-preview.is-draft {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sb-row-preview.is-draft svg {
+  flex: none;
+  color: var(--warn);
+}
+
+.sb-row-draft-label {
+  flex: none;
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.sb-row-draft-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sb-row-preview.is-approval {
   color: var(--danger);
   font-weight: 500;

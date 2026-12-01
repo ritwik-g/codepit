@@ -27,6 +27,7 @@ import { PendingStartCard, WaitingChildrenCard } from './PendingStartCard';
 import { RestoreSessionBanner, isRestorable } from './RestorePrompt';
 import { ResumeAtModal, ResumeBanner } from './ResumeLater';
 import { useComposerLayout } from '../composerLayout';
+import { draftText, saveDraftText } from '../drafts';
 
 // Other areas import these from here.
 export { STATE_LABEL, formatTime, nextPriority } from './sessionMeta';
@@ -82,7 +83,15 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({
   const [showResumeAt, setShowResumeAt] = useState(false);
   // Read from the summaries too: they always carry it, null once it is sent or cancelled
   const scheduledResume = summary?.scheduledResume ?? null;
-  const [promptText, setPromptText] = useState('');
+  // What is typed and unsent stays with the session as its draft, for when you come back to it
+  const [promptText, setPromptTextState] = useState(() => draftText(session.id));
+  const setPromptText = useCallback(
+    (text: string) => {
+      setPromptTextState(text);
+      saveDraftText(session.id, text);
+    },
+    [session.id]
+  );
   const [composerLayout] = useComposerLayout();
   const [rollingBack, setRollingBack] = useState(false);
   const [requestingCompaction, setRequestingCompaction] = useState(false);
@@ -111,7 +120,7 @@ export const SessionDetail: React.FC<SessionDetailProps> = ({
   }, []);
 
   useEffect(() => {
-    setPromptText('');
+    setPromptTextState(draftText(session.id));
     setFocusedTasks([]);
     setFocusedAgentSession(null);
   }, [session.id]);

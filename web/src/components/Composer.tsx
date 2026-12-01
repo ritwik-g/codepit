@@ -16,6 +16,7 @@ import { cx, formatBytes } from './sessionMeta';
 import { MOD_KEY } from './Sidebar';
 import { Menu } from './Menu';
 import { useComposerLayout } from '../composerLayout';
+import { draftAttachments, saveDraftAttachments } from '../drafts';
 
 // The textarea grows with its content up to this share of the viewport.
 const MAX_GROW = 0.4;
@@ -52,7 +53,9 @@ export const Composer: React.FC<{
   const [layout, setLayout] = useComposerLayout();
   const [sending, setSending] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [attachments, setAttachments] = useState<FileAttachment[]>([]);
+  const [attachments, setAttachments] = useState<FileAttachment[]>(() => draftAttachments(session.id));
+  // The session the attachments above belong to: on a switch they are the old session's until replaced
+  const attachmentsOf = useRef(session.id);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   // Where the caret is, so the menu follows the word being typed rather than the start of the message
   const [caret, setCaret] = useState(0);
@@ -82,8 +85,15 @@ export const Composer: React.FC<{
     if (slashToken?.start !== dismissedSlashAt) setDismissedSlashAt(null);
   }, [slashToken?.start]);
 
+  // Unsent attachments stay with the session's draft, like its text
   useEffect(() => {
-    setAttachments([]);
+    if (attachmentsOf.current === session.id) saveDraftAttachments(session.id, attachments);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attachments]);
+
+  useEffect(() => {
+    attachmentsOf.current = session.id;
+    setAttachments(draftAttachments(session.id));
     setDismissedSlashAt(null);
     setSelectedSlashIndex(0);
   }, [session.id]);

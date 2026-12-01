@@ -8,6 +8,7 @@ import { formatTokens, sessionPricing } from '../pricing';
 import { api } from '../api';
 import { RestoreAllBar, isRestorable } from './RestorePrompt';
 import { GroupByMenu } from './GroupByMenu';
+import { useDraft } from '../drafts';
 import { groupSessions, isGroupBy, isIdleStopped, isUnseen, isWorking, needsAttention, type GroupBy } from '../sidebarGroups';
 
 // ------------------------------------------------------------------ helpers
@@ -596,6 +597,15 @@ const SessionRow: React.FC<{
   const vitals = sessionVitals(session, now);
   // The open session counts as seen; the ring is for the others
   const unseen = !isSelected && isUnseen(session);
+  const draft = useDraft(session.id);
+  // Like Slack: a session you left with something typed says so, until you send or clear it
+  const draftLine = isSelected
+    ? null
+    : draft.text.trim()
+      ? draft.text.trim().replace(/\s+/g, ' ')
+      : draft.attachments > 0
+        ? `${draft.attachments} attachment${draft.attachments === 1 ? '' : 's'}`
+        : null;
   const limited = Boolean(session.limitHit) && session.state !== 'working';
   const resumeAt = session.scheduledResume?.armed ? session.scheduledResume.at : undefined;
   return (
@@ -665,6 +675,12 @@ const SessionRow: React.FC<{
       {waiting ? (
         <div className="sb-row-preview is-waiting" title={session.pendingStart!.prompt}>
           Waiting to start · asked for by {requestedBy?.title ?? 'another session'}
+        </div>
+      ) : draftLine ? (
+        <div className="sb-row-preview is-draft" title={draft.text || draftLine}>
+          <Icon name="edit" size={10} />
+          <span className="sb-row-draft-label">Draft</span>
+          <span className="sb-row-draft-text">{draftLine}</span>
         </div>
       ) : preview.approval ? (
         <div className="sb-row-preview is-approval" title={preview.text}>
