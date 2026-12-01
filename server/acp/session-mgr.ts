@@ -262,6 +262,18 @@ export class AgentNotRunningError extends Error {
   }
 }
 
+/** Claude Code's error when its login has run out or is missing. */
+const CLAUDE_LOGIN_ERROR = /Failed to authenticate|login reached its time limit|claude auth login|Please run \/login|OAuth token (?:has )?expired/i;
+
+/** What CodePit knows about the login a running Claude agent started on. */
+interface HostLogin {
+  startedAt: number;
+  /** A turn of this agent has ended cleanly. */
+  cleanTurn: boolean;
+  /** It may have started on a dead login, and so without its claude.ai connectors. */
+  stale: boolean;
+}
+
 /** The running agent refused the model itself (set_config_option), as opposed to any later step of a switch. */
 class ModelRefusedError extends Error {}
 
@@ -296,6 +308,10 @@ export class SessionManager extends EventEmitter {
   private startReasons = new Map<string, string>();
   /** Why each due resume was last held back, so the log says it once rather than every tick. */
   private resumeHeldBack = new Map<string, string>();
+  /** For each running Claude agent: when it started, and whether it may lack its claude.ai connectors. */
+  private hostLogins = new WeakMap<AcpClientHost, HostLogin>();
+  /** A Claude agent last failed on its login, and no Claude turn has ended cleanly since. */
+  private claudeLoginFailing = false;
 
   constructor() {
     super();
@@ -932,6 +948,8 @@ export class SessionManager extends EventEmitter {
       }
       if (host.isShutdown) throw new Error('Agent was stopped while starting');
       this.activeHosts.set(session.id, host);
+      // Claude Code loads the claude.ai connectors once, at launch, with the login it has then
+      if (session.agentId === 'claude') this.hostLogins.set(host, { startedAt: Date.now(), cleanTurn: false, stale: this.claudeLoginFailing });
       logEvent({ kind: 'agent.started', session: eventParty(store.get(session.id) ?? session), agentId: session.agentId, reason, resumed: host.resumed });
       // Claude's adapter leaves messages from other sessions out of its feed; its transcript has them
       if (session.agentId === 'claude' && host.sessionId) {
@@ -1362,6 +1380,7 @@ export class SessionManager extends EventEmitter {
 
     host.on('error', (err) => {
       console.warn(`[session-mgr] Agent error on session ${session.id}:`, err);
+      this.noteLoginFailure(session.id, err);
       const s = store.get(session.id);
       if (!s) return;
       if (this.compactionRuns.has(session.id)) {
@@ -1492,9 +1511,12 @@ export class SessionManager extends EventEmitter {
 
     let endedCleanly = false;
     let turnStopReason: string | undefined;
+    const turnStartedAt = Date.now();
     try {
-      const host = await this.ensureHost(session, { beforeTurnId: userTurn.id });
+      let host = await this.ensureHost(session, { beforeTurnId: userTurn.id });
       // Stopped or replaced while the agent was starting: the newer action owns the session now
+      if (this.activePrompts.get(sessionId) !== seq) return;
+      host = await this.restartIfLoginStale(session, host, seq);
       if (this.activePrompts.get(sessionId) !== seq) return;
       // A new agent session (not a continued one) gets the conversation so far with this prompt
       const promptWithAttachments = withKeywords(withAttachmentNotes(promptText, savedAttachments), keywords);
@@ -1539,6 +1561,7 @@ export class SessionManager extends EventEmitter {
         store.save(ended, { now: true });
       }
       if (endedCleanly) {
+        this.noteLoginWorks(host, turnStartedAt);
         const s = store.get(sessionId);
         if (s && (s.limitResumeStreak || s.limitResumeSentAt)) {
           delete s.limitResumeStreak;
@@ -1550,6 +1573,7 @@ export class SessionManager extends EventEmitter {
       // Host torn down by stop/switch/rollback/delete: that action already updated the session
       if (err instanceof HostClosedError && err.byShutdown) return;
       console.error(`[session-mgr] Error executing prompt for ${sessionId}:`, err);
+      this.noteLoginFailure(sessionId, err);
       const s = store.get(sessionId);
       if (s && this.activePrompts.get(sessionId) === seq) {
         const lastTurn = s.turns[s.turns.length - 1];
@@ -2921,6 +2945,67 @@ export class SessionManager extends EventEmitter {
     const s = store.get(sessionId) ?? session;
     s.turns.push({ id: `sys-${Date.now()}`, role: 'system', content, timestamp: Date.now() });
     return this.saveSettingChange(s, 'sessionPluginsReloaded', { turns: s.turns, state: s.state, isAgentRunning: s.isAgentRunning });
+  }
+
+  /**
+   * A Claude agent failed because its login ran out. Claude Code fetches the claude.ai connectors
+   * (Slack, GitHub, Atlassian...) once at launch and never again, so an agent that started on a
+   * dead login runs without them even after you sign in again. Every running Claude agent that
+   * has not finished a turn since it started may have started on that login: its next message
+   * restarts it first. So does any agent that starts before a Claude turn works again.
+   */
+  private noteLoginFailure(sessionId: string, err: unknown): void {
+    const message = (err as any)?.message ?? String(err);
+    if (store.get(sessionId)?.agentId !== 'claude' || !CLAUDE_LOGIN_ERROR.test(message)) return;
+    this.claudeLoginFailing = true;
+    for (const host of this.activeHosts.values()) {
+      const login = this.hostLogins.get(host);
+      if (login && !login.cleanTurn) login.stale = true;
+    }
+  }
+
+  /**
+   * A Claude turn ended cleanly, so the login works now. An agent started for this very turn
+   * started on it too and has its connectors.
+   */
+  private noteLoginWorks(host: AcpClientHost, turnStartedAt: number): void {
+    const login = this.hostLogins.get(host);
+    if (!login) return;
+    this.claudeLoginFailing = false;
+    login.cleanTurn = true;
+    if (login.stale && login.startedAt >= turnStartedAt) login.stale = false;
+  }
+
+  /**
+   * Before a message goes to a Claude agent that may have started without its connectors,
+   * restart it so it fetches them with the current login, continuing the same session. Left
+   * as it is when a restart would lose something: no session to continue, or background work.
+   */
+  private async restartIfLoginStale(session: AcpSession, host: AcpClientHost, seq: number): Promise<AcpClientHost> {
+    const sessionId = session.id;
+    if (!this.hostLogins.get(host)?.stale) return host;
+    const current = store.get(sessionId) ?? session;
+    if (!resumableSessionId(current) || runningBackgroundWork(current) > 0 || this.compactionRuns.has(sessionId)) return host;
+    const failure = await this.restartInPlace(current, 'Restarted to load connectors after a login failure');
+    if (failure) {
+      // The restart dropped this prompt's ownership with the old process: take it back to report the failure
+      this.activePrompts.set(sessionId, seq);
+      throw new Error(`Claude was restarted to load its claude.ai connectors after a login failure, and did not start again: ${failure}`);
+    }
+    const fresh = this.activeHosts.get(sessionId);
+    // Stopped while restarting: the stop owns the session now (the caller sees the prompt is no longer its own)
+    if (!fresh) return host;
+    this.activePrompts.set(sessionId, seq);
+    const s = store.get(sessionId) ?? current;
+    s.turns.push({
+      id: `sys-${Date.now()}`,
+      role: 'system',
+      content: '🔑 Claude started while its login had run out, so it was missing its claude.ai connectors (Slack, GitHub...). Restarted it to load them, continuing the same session.',
+      timestamp: Date.now(),
+    });
+    store.save(s);
+    this.emit('sessionStream', { sessionId, type: 'agentSession', session: { turns: s.turns, isAgentRunning: true } });
+    return fresh;
   }
 
   /**

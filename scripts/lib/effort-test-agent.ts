@@ -206,6 +206,8 @@ async function main() {
           : 'Oct 9, 10am (UTC)';
         throw acp.RequestError.internalError(undefined, `You've hit your weekly limit · resets ${when}`);
       }
+      // Claude's error when its login has run out
+      if (text.includes('hit-auth')) throw acp.RequestError.internalError(undefined, 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again');
       if (text.includes('hit-credits')) throw acp.RequestError.internalError(undefined, "You're out of usage credits · purchase more to continue");
       // A limit notice as the reply of a turn that ends normally ("say-limit:<notice>"), or in a
       // turn the agent starts by itself a moment later ("later-limit:<notice>")

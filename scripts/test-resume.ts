@@ -447,6 +447,54 @@ async function main(): Promise<void> {
   check('Start on a running agent says it was already running', notes(rp.id).at(-1)!.includes('already running'), notes(rp.id).at(-1));
   const sameProcess = await ask(rp.id, 'still you?');
   check('and the process is the same one', field(sameProcess, 'pid') === field(byMessage, 'pid'), { byMessage, sameProcess });
+
+  console.log('22. A Claude agent that may have started on a dead login is restarted before its next message');
+  AGENT_REGISTRY.claude = { ...agentEntry('claude', { EFFORT_TEST_STATE_DIR: stateDir }), name: 'Claude Code (ACP)' };
+  const loginNote = (sid: string) => notes(sid).filter((n) => n.includes('missing its claude.ai connectors')).length;
+  // Fails on the login: started (resumed) and has not finished a turn since
+  const failing = await sessionManager.createSession({ agentId: 'claude', cwd, model: 'big' });
+  await ask(failing.id, 'first');
+  await sessionManager.stopSessionAgent(failing.id);
+  await sessionManager.startSessionAgent(failing.id);
+  // Started alongside it, idle when the login fails
+  const idle = await sessionManager.createSession({ agentId: 'claude', cwd, model: 'big' });
+  const idleFirst = await ask(idle.id, 'first');
+  await sessionManager.stopSessionAgent(idle.id);
+  await sessionManager.startSessionAgent(idle.id);
+  // Has finished a turn in its current process: its connectors loaded
+  const healthy = await sessionManager.createSession({ agentId: 'claude', cwd, model: 'big' });
+  const healthyFirst = await ask(healthy.id, 'first');
+  // Not Claude: claude.ai connectors are not its concern
+  const other = await sessionManager.createSession({ agentId: 'resumetest', cwd, model: 'big' });
+  await ask(other.id, 'first');
+  await sessionManager.stopSessionAgent(other.id);
+  await sessionManager.startSessionAgent(other.id);
+
+  const authFail = await ask(failing.id, 'hit-auth');
+  check('the login failure is shown', authFail.includes('Failed to authenticate'), authFail);
+  check('no restart on the failure itself', loginNote(failing.id) === 0, notes(failing.id));
+
+  const idleAfter = await ask(idle.id, 'after sign-in');
+  check('an idle agent started before the failure restarts before its message', loginNote(idle.id) === 1 && field(idleAfter, 'pid') !== field(idleFirst, 'pid'), { notes: notes(idle.id), idleAfter });
+  check('and continues the same session', field(idleAfter, 'resumed') === 'true' && field(idleAfter, 'seen') === '2' && field(idleAfter, 'history') === 'false', idleAfter);
+  const idleAgain = await ask(idle.id, 'again');
+  check('only once: the restarted agent is trusted after a clean turn', loginNote(idle.id) === 1 && field(idleAgain, 'pid') === field(idleAfter, 'pid'), idleAgain);
+
+  const healthyAfter = await ask(healthy.id, 'after');
+  check('an agent that had finished a turn is left alone', loginNote(healthy.id) === 0 && field(healthyAfter, 'pid') === field(healthyFirst, 'pid'), healthyAfter);
+
+  const failingAfter = await ask(failing.id, 'after sign-in');
+  check('the agent that failed restarts before its next message', loginNote(failing.id) === 1 && field(failingAfter, 'resumed') === 'true', { notes: notes(failing.id), failingAfter });
+
+  const otherAfter = await ask(other.id, 'after');
+  check('another agent is never restarted for it', !notes(other.id).some((n) => n.includes('claude.ai connectors')), otherAfter);
+
+  // An agent that starts while the login is still failing
+  await ask(failing.id, 'hit-auth');
+  await sessionManager.stopSessionAgent(healthy.id);
+  await sessionManager.startSessionAgent(healthy.id);
+  await ask(healthy.id, 'after sign-in again');
+  check('an agent started while the login was failing restarts before its message', loginNote(healthy.id) === 1, notes(healthy.id));
 }
 
 try {
