@@ -9,7 +9,7 @@ import { api } from '../api';
 import { RestoreAllBar, isRestorable } from './RestorePrompt';
 import { GroupByMenu } from './GroupByMenu';
 import { useDraft } from '../drafts';
-import { groupSessions, isGroupBy, isIdleStopped, isUnseen, isWorking, needsAttention, type GroupBy } from '../sidebarGroups';
+import { groupSessions, isGroupBy, isIdleStopped, isLimited, isUnseen, isWorking, needsAttention, type GroupBy } from '../sidebarGroups';
 
 // ------------------------------------------------------------------ helpers
 // Shared by the sidebar, the command palette and the home dashboard.
@@ -72,7 +72,7 @@ export function sessionStatus(
   }
 }
 
-export { needsAttention, isUnseen, isWorking } from '../sidebarGroups';
+export { needsAttention, isLimited, isUnseen, isWorking } from '../sidebarGroups';
 
 /** "Weekly limit", "5-hour limit": which usage limit a session stopped on. */
 export function limitName(hit: Pick<LimitHit, 'window'>): string {
@@ -221,7 +221,7 @@ export const SessionMeta: React.FC<{ session: SessionSummary; showModel?: boolea
 
 // ------------------------------------------------------------------ sidebar
 
-type FilterTab = 'all' | 'needs_you' | 'active' | 'cleanup';
+type FilterTab = 'all' | 'needs_you' | 'active' | 'limited' | 'cleanup';
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -334,10 +334,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // Sessions marked for cleanup leave every view but the Cleanup tab.
   // Tab counts come from the text-filtered set, so they stay put while switching tabs.
-  const tabs: Array<{ id: FilterTab; label: string; test: (s: SessionSummary) => boolean }> = [
+  // "Limited" shows only while some session is stopped on a usage limit, or while it is the open tab.
+  const tabs: Array<{ id: FilterTab; label: string; title?: string; onlyWhenAny?: boolean; test: (s: SessionSummary) => boolean }> = [
     { id: 'all', label: 'All', test: (s) => !s.user.cleanup },
     { id: 'needs_you', label: 'Needs you', test: (s) => !s.user.cleanup && needsAttention(s) },
     { id: 'active', label: 'Active', test: (s) => !s.user.cleanup && (needsAttention(s) || isWorking(s)) },
+    {
+      id: 'limited',
+      label: 'Limited',
+      title: 'Sessions stopped on a usage limit, including those waiting to resume when it resets',
+      onlyWhenAny: true,
+      test: (s) => !s.user.cleanup && isLimited(s),
+    },
     { id: 'cleanup', label: 'Cleanup', test: (s) => s.user.cleanup },
   ];
   const activeTab = tabs.find((t) => t.id === filterTab)!;
@@ -418,6 +426,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="sb-tabs" role="tablist" aria-label="Filter sessions">
           {tabs.map((t) => {
             const count = textFiltered.filter(t.test).length;
+            // Counted over every session, so the tab does not vanish while a text filter is typed
+            if (t.onlyWhenAny && t.id !== filterTab && !sessions.some(t.test)) return null;
             return (
               <button
                 key={t.id}
@@ -425,6 +435,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 role="tab"
                 aria-selected={t.id === filterTab}
                 className={`sb-tab ${t.id === filterTab ? 'is-selected' : ''}`}
+                title={t.title}
                 onClick={() => setFilterTab(t.id)}
               >
                 {t.label}

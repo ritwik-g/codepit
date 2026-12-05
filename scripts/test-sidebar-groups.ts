@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 // The sidebar's grouping (web/src/sidebarGroups.ts) and the main-clone lookup behind Repo grouping.
-const { groupSessions, isGroupBy, repoKey, GROUP_BY_MODES, freshFirst, isIdleStopped, needsAttention } = await import('../web/src/sidebarGroups.js');
+const { groupSessions, isGroupBy, repoKey, GROUP_BY_MODES, freshFirst, isIdleStopped, isLimited, needsAttention } = await import('../web/src/sidebarGroups.js');
 const { getGitInfo, mainCloneRoot } = await import('../server/git.js');
 type Summary = Parameters<typeof groupSessions>[1][number];
 
@@ -171,6 +171,15 @@ await test('a stopped agent still needs you while its reply is unread, a reminde
   const reminder = session({ state: 'needs_you', isAgentRunning: false, user: { priority: null, pinned: false, snoozedUntil: null, tags: [], cleanup: false, reminder: { at: 1 } } });
   const restore = session({ state: 'needs_you', isAgentRunning: false, restore: { reason: 'quit' } as any });
   for (const s of [unread, reminder, restore]) assert.ok(needsAttention(s) && !isIdleStopped(s), s.id);
+});
+
+await test('a session stopped on a usage limit is limited until it works again', () => {
+  const hit = session({ state: 'needs_you', limitHit: { window: 'weekly', message: "You've hit your weekly limit", at: 1 } });
+  const waiting = session({ state: 'needs_you', scheduledResume: { reason: 'limit', at: 5, armed: true, prompt: 'Continue', createdAt: 1 } });
+  const paused = session({ state: 'needs_you', scheduledResume: { reason: 'manual', at: 5, armed: true, prompt: 'Continue', createdAt: 1 } });
+  const resumed = session({ state: 'working', limitHit: { window: 'weekly', message: "You've hit your weekly limit", at: 1 } });
+  assert.ok(isLimited(hit) && isLimited(waiting));
+  assert.ok(!isLimited(paused) && !isLimited(resumed) && !isLimited(session({ state: 'needs_you' })));
 });
 
 if (failures > 0) {

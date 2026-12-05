@@ -170,6 +170,20 @@ async function main(): Promise<void> {
     check('get_session', !got.isError && got.data.id === child.id && got.data.recentTurns.length > 0, got);
     check('unknown id refused', (await tool(token, 'get_session', { id: 'acp-nope' })).isError);
 
+    console.log('9b. Usage limits');
+    // A turn that is running is never limited, so let the child's turn end first
+    check('child turn ended', await until(() => store.get(child.id)!.state !== 'working'));
+    const resetsAt = Date.now() + 2 * 60 * 60 * 1000;
+    store.get(child.id)!.limitHit = { window: 'five_hour', message: "You've hit your session limit · resets 3:40pm", at: Date.now(), resetsAt };
+    const limited = await tool(token, 'list_sessions', { scope: 'limited' });
+    check('scope limited lists only it', limited.data.sessions.length === 1 && limited.data.sessions[0].id === child.id, limited.data);
+    const ul = limited.data.sessions[0]?.usageLimit;
+    check('usageLimit says which limit and when it resets', ul?.window === 'five_hour' && ul.resetsAt === new Date(resetsAt).toISOString() && !ul.resumesAt, ul);
+    check('get_session has it too', (await tool(token, 'get_session', { id: child.id })).data.usageLimit?.window === 'five_hour');
+    check('others have none', !(await tool(token, 'get_session', { id: parent.id })).data.usageLimit);
+    store.get(child.id)!.limitHit = null;
+    check('cleared: not limited', (await tool(token, 'list_sessions', { scope: 'limited' })).data.sessions.length === 0);
+
     console.log('10. Tags and links');
     const tg = await tool(token, 'tag_session', { id: child.id, add: ['Review Needed'], remove: ['login'] });
     check('tag_session', tg.data.tags.includes('review-needed') && !tg.data.tags.includes('login'), tg.data);

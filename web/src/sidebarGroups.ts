@@ -51,6 +51,13 @@ export function isIdleStopped(s: SessionSummary): boolean {
   );
 }
 
+/**
+ * Stopped on a usage limit and not running a turn: the limit was hit and nothing was sent since,
+ * or it waits to resume once the limit resets.
+ */
+export const isLimited = (s: SessionSummary) =>
+  s.state !== 'working' && (Boolean(s.limitHit) || s.scheduledResume?.reason === 'limit');
+
 export const needsAttention = (s: SessionSummary) =>
   Boolean(s.pendingStart) ||
   (Boolean(s.user.reminder) && s.state !== 'working' && s.state !== 'snoozed') ||

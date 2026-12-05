@@ -113,6 +113,25 @@ function messageTarget(args: Record<string, any>): AcpSession {
 
 const summaries = (): SessionSummary[] => sessionManager.listSessions();
 
+/** Stopped on a usage limit and not running a turn; the sidebar's isLimited, on the server. */
+const isLimited = (s: SessionSummary) => s.state !== 'working' && (Boolean(s.limitHit) || s.scheduledResume?.reason === 'limit');
+
+const iso = (ms: number | undefined) => (ms ? new Date(ms).toISOString() : undefined);
+
+/** Why a session stopped on a usage limit and when it goes on, for list rows. */
+function usageLimit(s: SessionSummary) {
+  if (!isLimited(s)) return undefined;
+  const hit = s.limitHit;
+  const resume = s.scheduledResume?.reason === 'limit' ? s.scheduledResume : undefined;
+  return {
+    window: hit?.window ?? resume?.limitWindow ?? 'unknown',
+    message: hit?.message ?? resume?.limitMessage,
+    resetsAt: iso(hit?.resetsAt ?? resume?.resetsAt),
+    // Set only when CodePit will send the resume message by itself
+    resumesAt: s.scheduledResume?.armed ? iso(s.scheduledResume.at) : undefined,
+  };
+}
+
 /** Claude's current name for the session; only Claude registers one, under its unique session id. */
 function agentSessionName(s: Pick<AcpSession, 'agentSessionId'>): string | undefined {
   return claudeSessionName(s.agentSessionId);
@@ -134,6 +153,7 @@ function row(s: SessionSummary) {
     agentSessionName: agentSessionName(s),
     parentId: s.spawnedBy?.sessionId,
     links: s.links?.map((l) => ({ sessionId: l.sessionId, kind: l.kind })),
+    usageLimit: usageLimit(s),
     updatedAt: new Date(s.updatedAt).toISOString(),
   };
 }
@@ -232,10 +252,10 @@ const TOOLS: ToolDef[] = [
   {
     name: 'list_sessions',
     description:
-      'List CodePit sessions with their CodePit id, title, agent, model, state, folder, branch, tags, agent session id and (for Claude) agent session name, and parent. Sessions marked for cleanup are left out unless include_cleanup is true.',
+      'List CodePit sessions with their CodePit id, title, agent, model, state, folder, branch, tags, agent session id and (for Claude) agent session name, and parent. A session stopped on a usage limit also has usageLimit: which limit, what the agent said, when it resets and, if CodePit will resume it by itself, when. Sessions marked for cleanup are left out unless include_cleanup is true.',
     inputSchema: obj({
-      scope: str('all (default), family (this session, the one that started it, and everything started from the same root), children (sessions this one started) or live (agent running)', {
-        enum: ['all', 'family', 'children', 'live'],
+      scope: str('all (default), family (this session, the one that started it, and everything started from the same root), children (sessions this one started), live (agent running) or limited (stopped on a usage limit)', {
+        enum: ['all', 'family', 'children', 'live', 'limited'],
       }),
       tag: str('Only sessions with this tag'),
       folder: str('Only sessions whose folder is or is inside this path'),
@@ -245,7 +265,7 @@ const TOOLS: ToolDef[] = [
     }),
     run: (caller, args) => {
       const scope = optString(args, 'scope') ?? 'all';
-      if (!['all', 'family', 'children', 'live'].includes(scope)) throw new ToolError('scope must be all, family, children or live');
+      if (!['all', 'family', 'children', 'live', 'limited'].includes(scope)) throw new ToolError('scope must be all, family, children, live or limited');
       const tag = optString(args, 'tag');
       const folder = optString(args, 'folder', 4096);
       const query = optString(args, 'query');
@@ -259,6 +279,7 @@ const TOOLS: ToolDef[] = [
         .filter((s) => includeCleanup || !s.user.cleanup)
         .filter((s) => scope !== 'children' || s.spawnedBy?.sessionId === caller.id)
         .filter((s) => scope !== 'live' || s.isAgentRunning)
+        .filter((s) => scope !== 'limited' || isLimited(s))
         .filter((s) => !root || rootOf(s.id) === root)
         .filter((s) => !wantTag || (s.user.tags ?? []).includes(wantTag))
         .filter((s) => !folderPath || s.cwd === folderPath || s.cwd.startsWith(folderPath + path.sep))
