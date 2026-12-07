@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 // The sidebar's grouping (web/src/sidebarGroups.ts) and the main-clone lookup behind Repo grouping.
-const { groupSessions, isGroupBy, repoKey, GROUP_BY_MODES, freshFirst, isIdleStopped, isLimited, needsAttention } = await import('../web/src/sidebarGroups.js');
+const { groupSessions, isGroupBy, repoKey, GROUP_BY_MODES, freshFirst, isIdleStopped, isLimited, needsAttention, STATUS_GROUPS } = await import('../web/src/sidebarGroups.js');
 const { getGitInfo, mainCloneRoot } = await import('../server/git.js');
 type Summary = Parameters<typeof groupSessions>[1][number];
 
@@ -180,6 +180,34 @@ await test('a session stopped on a usage limit is limited until it works again',
   const resumed = session({ state: 'working', limitHit: { window: 'weekly', message: "You've hit your weekly limit", at: 1 } });
   assert.ok(isLimited(hit) && isLimited(waiting));
   assert.ok(!isLimited(paused) && !isLimited(resumed) && !isLimited(session({ state: 'needs_you' })));
+});
+
+await test('a session waiting to resume after a usage limit is listed under Resumes later', () => {
+  const resume = { reason: 'limit' as const, at: 5, armed: true, prompt: 'Continue', createdAt: 1 };
+  const waiting = session({ state: 'needs_you', isAgentRunning: false, scheduledResume: resume, limitHit: { window: 'weekly', message: 'limit', at: 1 } });
+  const groups = groupSessions('status', [waiting], [waiting], STATUS_GROUPS);
+  assert.deepEqual(groups.map((g) => [g.id, g.items.length]), [['resuming', 1]]);
+});
+
+await test('a session that fits no status still shows, under Other', () => {
+  const odd = session({ state: 'mystery' as any });
+  const groups = groupSessions('status', [odd], [odd], STATUS_GROUPS);
+  assert.deepEqual(groups.map((g) => [g.id, g.items.length]), [['other', 1]]);
+});
+
+await test('every session the status view is given is listed', () => {
+  const resume = { reason: 'manual' as const, at: 5, armed: true, prompt: 'Continue', createdAt: 1 };
+  const shown = [
+    session({ state: 'needs_you', isAgentRunning: true }),
+    session({ state: 'needs_you', isAgentRunning: false, scheduledResume: resume }),
+    session({ state: 'working', isAgentRunning: true }),
+    session({ state: 'quiet' }),
+    session({ state: 'parked' }),
+    session({ state: 'snoozed' }),
+    session({ state: 'crashed' }),
+  ];
+  const listed = groupSessions('status', shown, shown, STATUS_GROUPS).flatMap((g) => g.items.map((s) => s.id));
+  assert.deepEqual([...listed].sort(), shown.map((s) => s.id).sort());
 });
 
 if (failures > 0) {

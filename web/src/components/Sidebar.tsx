@@ -9,7 +9,7 @@ import { api } from '../api';
 import { RestoreAllBar, isRestorable } from './RestorePrompt';
 import { GroupByMenu } from './GroupByMenu';
 import { useDraft } from '../drafts';
-import { groupSessions, isGroupBy, isIdleStopped, isLimited, isUnseen, isWorking, needsAttention, type GroupBy } from '../sidebarGroups';
+import { STATUS_GROUPS, groupSessions, isGroupBy, isLimited, isUnseen, isWorking, needsAttention, type GroupBy } from '../sidebarGroups';
 
 // ------------------------------------------------------------------ helpers
 // Shared by the sidebar, the command palette and the home dashboard.
@@ -271,16 +271,6 @@ function useNow(intervalMs: number): number {
   return now;
 }
 
-const GROUPS: Array<{ id: string; label: string; test: (s: SessionSummary) => boolean }> = [
-  { id: 'needs_you', label: 'Needs you', test: (s) => needsAttention(s) && !s.pendingStart },
-  { id: 'waiting_start', label: 'Waiting to start', test: (s) => Boolean(s.pendingStart) },
-  { id: 'working', label: 'Working', test: isWorking },
-  // Also agents CodePit stopped for being unused, once their last reply has been read
-  { id: 'parked', label: 'Parked', test: (s) => s.state === 'parked' || isIdleStopped(s) },
-  { id: 'quiet', label: 'Idle', test: (s) => s.state === 'quiet' },
-  { id: 'snoozed', label: 'Snoozed', test: (s) => s.state === 'snoozed' },
-];
-
 export const Sidebar: React.FC<SidebarProps> = ({
   sessions,
   selectedId,
@@ -350,7 +340,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
   const activeTab = tabs.find((t) => t.id === filterTab)!;
   const filteredSessions = textFiltered.filter(activeTab.test);
-  const groups = groupSessions(groupBy, filteredSessions, sessions, GROUPS);
+  const groups = groupSessions(groupBy, filteredSessions, sessions, STATUS_GROUPS);
   const isHome = selectedId === null;
 
   return (

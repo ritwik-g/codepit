@@ -66,6 +66,22 @@ export const needsAttention = (s: SessionSummary) =>
   s.state === 'crashed';
 
 /**
+ * The status buckets, in order; each session goes in the first one it fits. A session that
+ * fits none still shows, under "Other" (see groupSessions), so none drops out of the list.
+ */
+export const STATUS_GROUPS: Array<{ id: string; label: string; test: (s: SessionSummary) => boolean }> = [
+  { id: 'needs_you', label: 'Needs you', test: (s) => needsAttention(s) && !s.pendingStart },
+  { id: 'waiting_start', label: 'Waiting to start', test: (s) => Boolean(s.pendingStart) },
+  { id: 'working', label: 'Working', test: isWorking },
+  // Sends a message by itself later: after a usage limit resets, or when a pause the user set ends
+  { id: 'resuming', label: 'Resumes later', test: (s) => Boolean(s.scheduledResume?.armed) },
+  // Also agents CodePit stopped for being unused, once their last reply has been read
+  { id: 'parked', label: 'Parked', test: (s) => s.state === 'parked' || isIdleStopped(s) },
+  { id: 'quiet', label: 'Idle', test: (s) => s.state === 'quiet' },
+  { id: 'snoozed', label: 'Snoozed', test: (s) => s.state === 'snoozed' },
+];
+
+/**
  * When something new arrived for the user: an approval or question was asked, or a reply came
  * in that they have not read. Undefined when nothing new is waiting.
  */
@@ -228,11 +244,16 @@ export function groupSessions(
     default: {
       // Each session in the first status group it fits, so a due reminder shows under "Needs you" only
       const items = new Map(statusGroups.map((g) => [g.id, [] as SessionSummary[]]));
+      const other: SessionSummary[] = [];
       for (const s of shown) {
         const g = statusGroups.find((x) => x.test(s));
         if (g) items.get(g.id)!.push(s);
+        else other.push(s);
       }
-      return statusGroups.map((g) => ({ id: g.id, label: g.label, items: freshFirst(items.get(g.id)!) })).filter((g) => g.items.length > 0);
+      // A session no status fits still shows: a filter that counts it must also list it
+      const groups = statusGroups.map((g) => ({ id: g.id, label: g.label, items: freshFirst(items.get(g.id)!) }));
+      groups.push({ id: 'other', label: 'Other', items: freshFirst(other) });
+      return groups.filter((g) => g.items.length > 0);
     }
   }
 }
